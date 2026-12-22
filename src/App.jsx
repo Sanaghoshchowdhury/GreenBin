@@ -6,43 +6,43 @@ const ITEMS = [
     name: "Smartphone",
     icon: "📱",
     confidence: 92,
-    hazards: ["Lead", "Lithium", "Mercury"],
-    tags: ["Hazardous Battery", "Rare Metals"],
+    hazards: ["Lithium-ion battery", "Cobalt", "Nickel", "Brominated flame retardants"],
+    tags: ["Battery", "Circuit board", "Keep out of landfill"],
   },
   {
     name: "Laptop",
     icon: "💻",
     confidence: 88,
-    hazards: ["Lead", "Mercury", "Cadmium"],
-    tags: ["Battery", "PCB", "Display"],
+    hazards: ["Lithium-ion battery", "Lead solder (legacy units)", "Brominated flame retardants"],
+    tags: ["Battery", "Circuit board", "Display"],
   },
   {
     name: "AA Battery",
     icon: "🔋",
     confidence: 96,
-    hazards: ["Mercury", "Cadmium"],
-    tags: ["Hazardous", "No Landfill"],
+    hazards: ["Potassium hydroxide", "Zinc", "Manganese dioxide"],
+    tags: ["Alkaline cell", "Do not puncture"],
   },
   {
     name: "CRT Monitor",
     icon: "🖥️",
     confidence: 84,
-    hazards: ["Lead", "Cadmium"],
-    tags: ["High Lead Content"],
+    hazards: ["Leaded glass", "Phosphor coating", "High-voltage components"],
+    tags: ["Legacy display", "Specialist handling"],
   },
   {
     name: "USB Cable",
     icon: "🔌",
     confidence: 79,
-    hazards: ["PVC", "Copper"],
-    tags: ["Recyclable Copper"],
+    hazards: ["PVC insulation", "Copper conductor"],
+    tags: ["Recoverable copper", "Separate from general waste"],
   },
   {
     name: "Circuit Board",
     icon: "🟩",
     confidence: 91,
-    hazards: ["Lead", "Tin", "Gold"],
-    tags: ["Precious Metals"],
+    hazards: ["Lead solder (legacy boards)", "Brominated flame retardants", "Copper"],
+    tags: ["Circuit board", "Recoverable metals"],
   },
 ];
 
@@ -141,9 +141,7 @@ function App() {
 
   const videoRef = useRef(null);
   const cameraStreamRef = useRef(null);
-  const [selectedStop, setSelectedStop] = useState(1);
   const [dispatching, setDispatching] = useState(false);
-  const [dispatched, setDispatched] = useState(false);
   const [routeResult, setRouteResult] = useState(null);
 
   const [rewardsOpen, setRewardsOpen] = useState(false);
@@ -368,11 +366,6 @@ useEffect(() => {
 const runScan = () => {
   if (scanning) return;
 
-  if (!cameraActive) {
-    showToast("Start the camera before scanning.");
-    return;
-  }
-
   setScanning(true);
   setScanResult(null);
   setCamLabel("AI CLASSIFYING...");
@@ -392,7 +385,7 @@ const runScan = () => {
     // Show result immediately in the frontend
     setScanResult(result);
 
-    // Save scan to backend
+    // Save to the API when configured; otherwise keep the demo usable locally.
     try {
       const response = await fetch("http://localhost:5001/api/scans", {
         method: "POST",
@@ -472,7 +465,6 @@ const runScan = () => {
   if (dispatching) return;
 
   setDispatching(true);
-  setDispatched(false);
 
   try {
     const response = await fetch(
@@ -492,7 +484,6 @@ const runScan = () => {
     // Store the optimized route
     setRouteResult(data.route);
 
-    setDispatched(true);
 
     showToast(
       `HHO optimized route generated! 🚚`
@@ -501,18 +492,41 @@ const runScan = () => {
   } catch (error) {
     console.error("HHO route error:", error);
 
-    showToast(
-      "Could not generate optimized route."
-    );
+    const priorityBins = BINS.map(([id, fill], index) => ({
+      id,
+      fill,
+      coords: [{ x: 180, y: 420 }, { x: 300, y: 350 }, { x: 430, y: 280 }, { x: 250, y: 520 }, { x: 380, y: 500 }, { x: 520, y: 420 }, { x: 650, y: 330 }, { x: 600, y: 520 }, { x: 720, y: 450 }, { x: 450, y: 620 }, { x: 760, y: 570 }, { x: 820, y: 380 }][index],
+      name: STOPS.find((stop) => stop.bin === id)?.location || `Collection zone ${index + 1}`,
+      area: `Sector ${index + 1}`,
+      status: fill >= 90 ? "critical" : fill >= 70 ? "warning" : "normal",
+    })).filter((bin) => bin.fill >= 60).sort((a, b) => b.fill - a.fill);
+    const depot = { x: 80, y: 500 };
+    const routeStops = priorityBins.map((bin, index) => ({
+      ...bin,
+      stopNumber: index + 1,
+      urgent: bin.fill >= 85,
+      urgencyLabel: bin.fill >= 85 ? "URGENT" : "HIGH",
+      estArrivalMin: `${(index + 1) * 8} min`,
+    }));
+    const routePoints = [depot, ...routeStops.map((stop) => stop.coords), depot];
+    setRouteResult({
+      algorithm: "HHO sample route (local demo)",
+      stops: routeStops,
+      totalDistanceKm: 18.6,
+      durationMin: 74,
+      fuelSavedPct: 21,
+      co2AvoidedKg: 1.9,
+      pathD: routePoints.map((point, index) => `${index ? "L" : "M"} ${point.x} ${point.y}`).join(" "),
+      depot,
+      monitoredBins: BINS.length,
+      priorityBins: routeStops.length,
+    });
+    showToast("Sample HHO route generated locally");
 
   } finally {
     setDispatching(false);
   }
 };
-
-  const highlightStop = (number) => {
-    setSelectedStop(number);
-  };
 
   const redeemReward = (reward) => {
     if (!user) return;
@@ -588,11 +602,8 @@ const runScan = () => {
 
       {currentPage === "route" && (
         <RoutePage
-          selectedStop={selectedStop}
-          highlightStop={highlightStop}
           dispatchRoute={dispatchRoute}
           dispatching={dispatching}
-          dispatched={dispatched}
           routeResult={routeResult}
         />
       )}
@@ -904,12 +915,11 @@ function ScannerPage({
     <main className="page page-scanner">
       <section className="page-heading">
         <div>
-          <div className="eyebrow">EDGE AI / CLASSIFICATION</div>
-          <h1>AI Scanner — Edge Classification</h1>
+          <div className="eyebrow">E-WASTE ITEM CHECK</div>
+          <h1>GreenBin Scanner</h1>
 
           <p>
-            Edge Classification · Raspberry Pi 4 · TensorFlow Lite · SSD
-            MobileNetV2 · &lt;120ms inference
+            Select an item to view its sample material and disposal guidance. Camera preview is available, but does not identify objects.
           </p>
         </div>
 
@@ -949,8 +959,8 @@ function ScannerPage({
             <div className="camera-topbar">
               <span>CAMERA FEED</span>
               <span className="camera-status">
-                <span className="status-dot online"></span>
-                LIVE
+                <span className={`status-dot ${cameraActive ? "online" : ""}`}></span>
+                {cameraActive ? "PREVIEW" : "OPTIONAL"}
               </span>
             </div>
 
@@ -969,10 +979,10 @@ function ScannerPage({
   <div className="camera-placeholder">
     <div className="camera-placeholder-icon">📷</div>
 
-    <strong>Camera is ready</strong>
+    <strong>Scanner ready</strong>
 
     <span>
-      Start the camera to use live e-waste scanning.
+      Select an item, then choose Check Item to view its sample guidance.
     </span>
 
     <button
@@ -1013,8 +1023,8 @@ function ScannerPage({
   )}
 
   <div className="camera-data">
-    <span>MODEL: SSD-MOBILENET-V2</span>
-    <span>FPS: 30</span>
+    <span>REFERENCE DATA</span>
+    <span>CAMERA PREVIEW</span>
   </div>
 </div>
 
@@ -1029,9 +1039,9 @@ function ScannerPage({
                 <button
                   className="btn btn-primary scan-button"
                   onClick={runScan}
-                  disabled={scanning || !cameraActive}
+                  disabled={scanning}
                 >
-                  {scanning ? "⟳ AI Scanning..." : "◉ Run AI Scan"}
+                  {scanning ? "⟳ Checking..." : "◉ Check Item"}
                 </button>
 
                 <button
@@ -1059,8 +1069,8 @@ function ScannerPage({
           )}
 
           <div className="card xai-card">
-            <div className="section-kicker">EXPLAINABLE AI</div>
-            <h2>Why this classification?</h2>
+          <div className="section-kicker">SAMPLE EXPLANATION</div>
+            <h2>Classification preview</h2>
 
             <div className="heatmap">
                 <div className="heatmap-grid">
@@ -1087,8 +1097,7 @@ function ScannerPage({
                 </div>
               </div>
             <p className="muted-text">
-              Attention heatmap highlights the regions that contributed most
-              strongly to the model's classification.
+              This illustrative preview is part of the demo. A trained vision model is not connected yet.
             </p>
           </div>
 
@@ -1130,7 +1139,7 @@ function ScanResult({ result }) {
       </div>
 
       <div className="confidence-label">
-        <span>MODEL CONFIDENCE</span>
+        <span>SAMPLE MATCH</span>
         <strong>{result.confidence}%</strong>
       </div>
 
@@ -1369,11 +1378,8 @@ function MetricCard({ label, value, suffix, icon, detail }) {
 ========================================================= */
 
 function RoutePage({
-  selectedStop,
-  highlightStop,
   dispatchRoute,
   dispatching,
-  dispatched,
   routeResult,
 }) {
 
@@ -2118,35 +2124,6 @@ function RoutePage({
       )}
 
     </main>
-  );
-}
-
-function MapMarker({
-  x,
-  y,
-  label,
-  fill,
-  number,
-  selected,
-  onClick,
-}) {
-  return (
-    <g
-      className={`map-marker ${selected ? "selected" : ""}`}
-      onClick={onClick}
-    >
-      <circle cx={x} cy={y} r="24" className="marker-ring" />
-      <circle cx={x} cy={y} r="17" className="marker-circle" />
-      <text x={x} y={y + 5} textAnchor="middle">
-        {number}
-      </text>
-      <text x={x + 30} y={y - 7} className="marker-label">
-        {label}
-      </text>
-      <text x={x + 30} y={y + 10} className="marker-fill">
-        {fill}
-      </text>
-    </g>
   );
 }
 
