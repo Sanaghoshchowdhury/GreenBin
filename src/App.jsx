@@ -2,7 +2,23 @@ import { useEffect, useRef, useState } from "react";
 import "./App.css";
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL || "http://localhost:5001").replace(/\/+$/, "");
-const AI_API_BASE_URL = (import.meta.env.VITE_AI_API_URL || "").replace(/\/+$/, "");
+const AI_API_BASE_URL = normalizeServiceBaseUrl(import.meta.env.VITE_AI_API_URL);
+
+function normalizeServiceBaseUrl(value) {
+  const cleaned = String(value || "")
+    .trim()
+    .replace(/^['"]|['"]$/g, "")
+    .replace(/^(https?:\/\/){2,}/i, "https://")
+    .replace(/\/+$/, "");
+  if (!cleaned) return "";
+
+  try {
+    const parsed = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`);
+    return parsed.protocol === "https:" ? parsed.origin : "";
+  } catch {
+    return "";
+  }
+}
 
 const ITEMS = [
   {
@@ -506,7 +522,10 @@ const runScan = async () => {
   } catch (error) {
     console.error("AI scan error:", error);
     setCamLabel("AI SCAN FAILED");
-    setScanError(`${error.message} Check that the AI service is deployed and its URL is set in Vercel.`);
+    const message = error instanceof TypeError
+      ? "Could not reach the AI service. Check that this Vercel deployment has VITE_AI_API_URL configured for its environment."
+      : error.message;
+    setScanError(`${message} Check that the Railway AI service is deployed and reachable.`);
   } finally {
     setScanning(false);
   }
