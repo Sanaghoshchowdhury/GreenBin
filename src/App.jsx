@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import "./App.css";
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || "http://localhost:5001").replace(/\/+$/, "");
+
 const ITEMS = [
   {
     name: "Smartphone",
@@ -242,7 +244,7 @@ useEffect(() => {
   }
 
   try {
-    const response = await fetch("http://localhost:5001/api/login", {
+    const response = await fetch(`${API_BASE_URL}/api/login`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -307,7 +309,7 @@ useEffect(() => {
   setAuthLoading(true);
 
   try {
-    const response = await fetch("http://localhost:5001/api/register", {
+    const response = await fetch(`${API_BASE_URL}/api/register`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -387,7 +389,7 @@ const runScan = () => {
 
     // Save to the API when configured; otherwise keep the demo usable locally.
     try {
-      const response = await fetch("http://localhost:5001/api/scans", {
+      const response = await fetch(`${API_BASE_URL}/api/scans`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -430,7 +432,7 @@ const runScan = () => {
 
  const schedulePickup = async () => {
   try {
-    const response = await fetch("http://localhost:5001/api/pickups", {
+    const response = await fetch(`${API_BASE_URL}/api/pickups`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -468,7 +470,7 @@ const runScan = () => {
 
   try {
     const response = await fetch(
-      "http://localhost:5001/api/routes/optimize"
+      `${API_BASE_URL}/api/routes/optimize`
     );
 
     const data = await response.json();
