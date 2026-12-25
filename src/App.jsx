@@ -432,70 +432,76 @@ const runScan = async () => {
       "usb cable": "USB Cable",
       cable: "USB Cable",
     };
-    const matches = (data.detections || [])
+    const detections = (data.detections || [])
       .map((detection) => ({
         ...detection,
         item: supportedNames[String(detection.class_name || "").toLowerCase().trim().replaceAll("_", " ")],
       }))
-      .filter((detection) => detection.item)
       .sort((a, b) => b.confidence - a.confidence);
 
-    if (matches.length === 0) {
-      const anyDetection = data.detections?.[0]?.class_name;
-      setCamLabel("NO E-WASTE ITEM DETECTED");
-      setScanError(anyDetection
-        ? `The model saw “${anyDetection}”, which is not a supported e-waste item. Try a clear view of a phone, laptop, TV/monitor, or your trained dataset item.`
-        : "No item was detected. Move the device into good light and try again.");
+    if (detections.length === 0) {
+      setCamLabel("NO OBJECT DETECTED");
+      setScanError("The model did not detect an object. Move the item into good light and try again.");
       return;
     }
 
-    const bestMatch = matches[0];
-    const item = ITEMS.find((candidate) => candidate.name === bestMatch.item);
-    const confidence = Math.round(Number(bestMatch.confidence || 0) * 100);
-    const bbox = Array.isArray(bestMatch.bbox) ? bestMatch.bbox : null;
+    const primaryDetection = detections[0];
+    const item = ITEMS.find((candidate) => candidate.name === primaryDetection.item);
+    const confidence = Number((Number(primaryDetection.confidence || 0) * 100).toFixed(2));
     const result = {
-      name: item.name,
-      icon: item.icon,
+      name: primaryDetection.class_name,
+      icon: item?.icon || "♻️",
       confidence,
-      hazards: data.material_info?.potential_risks || item.hazards,
-      tags: data.material_info?.potential_materials || item.tags,
+      eWasteItem: item?.name || null,
+      hazards: data.material_info?.potential_risks || [],
+      materials: data.material_info?.potential_materials || [],
+      guidance: data.material_info?.disposal_guidance || [],
+      components: data.components || [],
       preview: canvas.toDataURL("image/jpeg", 0.82),
-      detection: bbox && {
-        left: (bbox[0] / canvas.width) * 100,
-        top: (bbox[1] / canvas.height) * 100,
-        width: ((bbox[2] - bbox[0]) / canvas.width) * 100,
-        height: ((bbox[3] - bbox[1]) / canvas.height) * 100,
-      },
+      detections: detections.map((detection) => ({
+        name: detection.class_name,
+        confidence: Number((Number(detection.confidence || 0) * 100).toFixed(2)),
+        box: Array.isArray(detection.bbox) && {
+          left: (detection.bbox[0] / canvas.width) * 100,
+          top: (detection.bbox[1] / canvas.height) * 100,
+          width: ((detection.bbox[2] - detection.bbox[0]) / canvas.width) * 100,
+          height: ((detection.bbox[3] - detection.bbox[1]) / canvas.height) * 100,
+        },
+      })),
     };
 
     setScanResult(result);
-    setSelectedItem(item);
-    setCamLabel(`${item.name.toUpperCase()} DETECTED`);
+    if (item) setSelectedItem(item);
+    setCamLabel(`${primaryDetection.class_name.toUpperCase()} DETECTED`);
 
-    try {
-      const saveResponse = await fetch(`${API_BASE_URL}/api/scans`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          userId: user?.id || null,
-          itemName: result.name,
-          confidence: result.confidence,
-          hazards: result.hazards,
-          tags: result.tags,
-        }),
-      });
-      const saved = await saveResponse.json();
-      if (saveResponse.ok) {
-        if (user && saved.totalPoints !== null) {
-          setUser((currentUser) => ({ ...currentUser, points: saved.totalPoints }));
+    if (item) {
+      try {
+        const saveResponse = await fetch(`${API_BASE_URL}/api/scans`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            userId: user?.id || null,
+            itemName: result.name,
+            confidence: result.confidence,
+            hazards: result.hazards,
+            tags: result.materials,
+          }),
+        });
+        const saved = await saveResponse.json();
+        if (saveResponse.ok) {
+          if (user && saved.totalPoints !== null) {
+            setUser((currentUser) => ({ ...currentUser, points: saved.totalPoints }));
+          }
+          showToast(`AI scan completed! +${saved.pointsEarned} points ⚡`);
+        } else {
+          showToast("Item detected. Scan could not be saved to your account.");
         }
-        showToast(`AI scan completed! +${saved.pointsEarned} points ⚡`);
-      } else {
-        showToast("Item detected. Scan could not be saved to your account.");
+      } catch (error) {
+        console.error("Scan save error:", error);
+        showToast("Item detected. Scan history service is unavailable.");
       }
-    } catch (error) {
-      console.error("Scan save error:", error);
-      showToast("Item detected. Scan history service is unavailable.");
+    } else {
+      showToast(`${primaryDetection.class_name} detected; no e-waste points awarded.`);
     }
   } catch (error) {
     console.error("AI scan error:", error);
@@ -996,10 +1002,10 @@ function ScannerPage({
       <section className="page-heading">
         <div>
           <div className="eyebrow">E-WASTE ITEM CHECK</div>
-          <h1>GreenBin Scanner</h1>
+          <h1>AI Scanner — Edge Classification</h1>
 
           <p>
-            Point the camera at an e-waste item. GreenBin sends a camera frame to its YOLO model and shows the detected item and region.
+            Live camera image analyzed by YOLO object detection and an optional PCB component model.
           </p>
         </div>
 
@@ -1147,16 +1153,18 @@ function ScannerPage({
               ) : (
                 <div className="heatmap-empty">The actual scanned camera frame will appear here.</div>
               )}
-              {scanResult?.detection && (
-                <div className="detection-box" style={{
-                  left: `${scanResult.detection.left}%`,
-                  top: `${scanResult.detection.top}%`,
-                  width: `${scanResult.detection.width}%`,
-                  height: `${scanResult.detection.height}%`,
-                }} />
-              )}
+              {scanResult?.detections?.map((detection, index) => detection.box && (
+                <div className="detection-box" key={`${detection.name}-${index}`} style={{
+                  left: `${detection.box.left}%`,
+                  top: `${detection.box.top}%`,
+                  width: `${detection.box.width}%`,
+                  height: `${detection.box.height}%`,
+                }}>
+                  <span>{detection.name} · {detection.confidence}%</span>
+                </div>
+              ))}
               <div className="heatmap-label">
-                {scanResult ? `${scanResult.name.toUpperCase()} · DETECTED REGION` : "AWAITING REAL SCAN"}
+                {scanResult ? `${scanResult.detections.length} YOLO DETECTION${scanResult.detections.length === 1 ? "" : "S"}` : "AWAITING SCAN"}
               </div>
               </div>
             <p className="muted-text">
@@ -1180,7 +1188,7 @@ function EmptyScanResult() {
       <div className="section-kicker">CLASSIFICATION RESULT</div>
       <h2>Waiting for scan</h2>
       <p>
-        Start the camera and scan a real item. GreenBin will show a result only when the model detects a supported e-waste class.
+        Start the camera and scan an object to see the YOLO class, confidence, and detected regions.
       </p>
     </div>
   );
@@ -1204,7 +1212,7 @@ function ScanResult({ result }) {
       </div>
 
       <div className="confidence-label">
-        <span>YOLO MODEL CONFIDENCE</span>
+        <span>MODEL CONFIDENCE</span>
         <strong>{result.confidence}%</strong>
       </div>
 
@@ -1212,16 +1220,32 @@ function ScanResult({ result }) {
         <div style={{ width: `${result.confidence}%` }}></div>
       </div>
 
-      <div className="result-tags">
-        {result.tags.map((tag) => (
-          <span className="result-tag" key={tag}>
-            {tag}
-          </span>
-        ))}
-      </div>
+      <div className="model-badge">YOLOv8 Object Detection</div>
 
-      <div className="hazard-section">
-        <div className="hazard-title">⚠ HAZARDOUS MATERIALS</div>
+      {result.components.length > 0 && (
+        <div className="hazard-section">
+          <div className="hazard-title">🔬 DETECTED ELECTRONIC COMPONENTS</div>
+          <div className="hazard-tags">
+            {result.components.map((component, index) => (
+              <span className="hazard-tag" key={`${component.component}-${index}`}>
+                {component.component} · {(component.confidence * 100).toFixed(2)}%
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {result.materials.length > 0 && (
+        <div className="hazard-section">
+          <div className="hazard-title">🧪 POTENTIAL MATERIALS</div>
+          <div className="hazard-tags">
+            {result.materials.map((material) => <span className="hazard-tag" key={material}>{material}</span>)}
+          </div>
+        </div>
+      )}
+
+      {result.hazards.length > 0 && <div className="hazard-section">
+        <div className="hazard-title">⚠ POTENTIAL RISKS</div>
 
         <div className="hazard-tags">
           {result.hazards.map((hazard) => (
@@ -1230,7 +1254,14 @@ function ScanResult({ result }) {
             </span>
           ))}
         </div>
-      </div>
+      </div>}
+
+      {result.guidance.length > 0 && <div className="hazard-section">
+        <div className="hazard-title">♻ SAFE DISPOSAL GUIDANCE</div>
+        <ul className="disposal-list">
+          {result.guidance.map((step) => <li key={step}>{step}</li>)}
+        </ul>
+      </div>}
     </div>
   );
 }

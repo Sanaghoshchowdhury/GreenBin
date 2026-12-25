@@ -974,6 +974,37 @@ body {
   pointer-events: none;
 }
 
+.detection-box span {
+  position: absolute;
+  top: -25px;
+  left: -2px;
+  max-width: 230px;
+  padding: 4px 7px;
+  color: #07110b;
+  background: #3df598;
+  font: 600 11px/1.2 "Space Mono", monospace;
+  white-space: nowrap;
+}
+
+.model-badge {
+  display: inline-flex;
+  margin-top: 16px;
+  padding: 9px 12px;
+  border: 1px solid rgba(61, 245, 152, 0.2);
+  border-radius: 7px;
+  color: var(--muted, #9aa39c);
+  font-family: "Space Mono", monospace;
+}
+
+.disposal-list {
+  display: grid;
+  gap: 7px;
+  margin: 12px 0 0;
+  padding-left: 22px;
+  color: var(--text, #eaf4ed);
+  line-height: 1.5;
+}
+
 .scan-error {
   margin: 14px 0 0;
   color: #ff9b89;
