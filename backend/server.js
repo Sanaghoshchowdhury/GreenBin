@@ -64,6 +64,59 @@ async function testDatabase() {
   }
 }
 
+async function initializeDatabase() {
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(120) NOT NULL,
+      email VARCHAR(255) NOT NULL UNIQUE,
+      password VARCHAR(255) NOT NULL,
+      role VARCHAR(40) NOT NULL DEFAULT 'resident',
+      points INT NOT NULL DEFAULT 0,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS scans (
+      id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NULL,
+      item_name VARCHAR(255) NOT NULL,
+      confidence DECIMAL(6, 3) NOT NULL DEFAULT 0,
+      hazards JSON NOT NULL,
+      tags JSON NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX scans_user_id_idx (user_id),
+      CONSTRAINT scans_user_id_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS pickups (
+      id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NULL,
+      item_name VARCHAR(255) NOT NULL DEFAULT 'E-waste',
+      location VARCHAR(500) NOT NULL DEFAULT 'User location',
+      status VARCHAR(40) NOT NULL DEFAULT 'requested',
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX pickups_user_id_idx (user_id),
+      CONSTRAINT pickups_user_id_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS bins (
+      id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      bin_code VARCHAR(32) NOT NULL UNIQUE,
+      fill_level DECIMAL(5, 2) NOT NULL DEFAULT 0,
+      status VARCHAR(40) NOT NULL DEFAULT 'active',
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+
+  console.log("GreenBin database schema is ready ✓");
+}
+
 
 // ======================================================
 // HOME
@@ -556,6 +609,11 @@ app.listen(PORT, async () => {
   console.log(`API running at http://localhost:${PORT}`);
 
   await testDatabase();
+  try {
+    await initializeDatabase();
+  } catch (error) {
+    console.error("Database initialization failed:", error.message);
+  }
 
   console.log("======================================");
   console.log("");
