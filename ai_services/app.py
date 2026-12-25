@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from ultralytics import YOLO
 from PIL import Image, UnidentifiedImageError
 from pathlib import Path
+import os
 import io
 
 app = FastAPI(
@@ -19,6 +20,7 @@ app.add_middleware(
         "https://greenbin-ten.vercel.app",
         "http://localhost:5173",
     ],
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -26,9 +28,15 @@ app.add_middleware(
 
 # Load AI models from ai_services folder
 BASE_DIR = Path(__file__).resolve().parent
+configured_model = Path(os.getenv("YOLO_MODEL_PATH", "yolov8n.pt"))
+if not configured_model.is_absolute():
+    configured_model = BASE_DIR / configured_model
+model = YOLO(str(configured_model if configured_model.exists() else "yolov8n.pt"))
 
-model = YOLO(str(BASE_DIR / "yolov8n.pt"))
-pcb_model = YOLO(str(BASE_DIR / "pcb_best.pt"))
+configured_pcb_model = Path(os.getenv("PCB_MODEL_PATH", "pcb_best.pt"))
+if not configured_pcb_model.is_absolute():
+    configured_pcb_model = BASE_DIR / configured_pcb_model
+pcb_model = YOLO(str(configured_pcb_model)) if configured_pcb_model.exists() else None
 
 
 # General material information based on detected object category.
@@ -166,8 +174,8 @@ def home():
 def health():
     return {
         "status": "healthy",
-        "object_model": "loaded",
-        "component_model": "loaded",
+        "object_model": str(configured_model if configured_model.exists() else "yolov8n.pt"),
+        "component_model": str(configured_pcb_model) if pcb_model else "not configured",
         "material_information": "available"
     }
 
@@ -235,27 +243,27 @@ async def predict(file: UploadFile = File(...)):
             })
 
         # MODEL 2: Electronic component detection
-        pcb_results = pcb_model.predict(
-            source=image,
-            imgsz=416,
-            conf=0.25,
-            verbose=False
-        )
-
         components = []
+        if pcb_model:
+            pcb_results = pcb_model.predict(
+                source=image,
+                imgsz=416,
+                conf=0.25,
+                verbose=False
+            )
 
-        for box in pcb_results[0].boxes:
-            class_id = int(box.cls[0])
-            confidence = float(box.conf[0])
+            for box in pcb_results[0].boxes:
+                class_id = int(box.cls[0])
+                confidence = float(box.conf[0])
 
-            components.append({
-                "component": pcb_model.names[class_id],
-                "confidence": round(confidence, 4),
-                "bbox": [
-                    round(float(value), 2)
-                    for value in box.xyxy[0].tolist()
-                ]
-            })
+                components.append({
+                    "component": pcb_model.names[class_id],
+                    "confidence": round(confidence, 4),
+                    "bbox": [
+                        round(float(value), 2)
+                        for value in box.xyxy[0].tolist()
+                    ]
+                })
 
         # MATERIAL INFORMATION
         detected_objects = [
@@ -269,6 +277,8 @@ async def predict(file: UploadFile = File(...)):
             "detections": detections,
             "component_count": len(components),
             "components": components,
+            "image_width": image.width,
+            "image_height": image.height,
             "hazards": material_info["potential_risks"],
             "material_info": material_info,
             "material_note": material_info["disclaimer"]

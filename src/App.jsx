@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import "./App.css";
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL || "http://localhost:5001").replace(/\/+$/, "");
+const AI_API_BASE_URL = (import.meta.env.VITE_AI_API_URL || "").replace(/\/+$/, "");
 
 const ITEMS = [
   {
@@ -137,6 +138,7 @@ function App() {
   const [camLabel, setCamLabel] = useState("CAMERA OFFLINE");
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState(null);
+  const [scanError, setScanError] = useState("");
 
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState("");
@@ -365,35 +367,115 @@ useEffect(() => {
     setCamLabel("READY TO SCAN");
   };
 
-const runScan = () => {
+const runScan = async () => {
   if (scanning) return;
+  if (!cameraActive || !videoRef.current || videoRef.current.readyState < 2) {
+    setScanError("Start the camera and wait until the preview appears, then scan.");
+    return;
+  }
+  if (!AI_API_BASE_URL) {
+    setScanError("The AI service URL is not configured for this deployment yet.");
+    return;
+  }
+
+  const video = videoRef.current;
+  const canvas = document.createElement("canvas");
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  if (!canvas.width || !canvas.height) {
+    setScanError("Camera frame is not ready. Wait a moment and try again.");
+    return;
+  }
+
+  const context = canvas.getContext("2d");
+  context.drawImage(video, 0, 0, canvas.width, canvas.height);
 
   setScanning(true);
+  setScanError("");
   setScanResult(null);
-  setCamLabel("AI CLASSIFYING...");
+  setCamLabel("SENDING FRAME TO AI...");
 
-  setTimeout(async () => {
+  try {
+    const imageBlob = await new Promise((resolve, reject) => {
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error("Could not capture a camera frame."));
+      }, "image/jpeg", 0.9);
+    });
+    const formData = new FormData();
+    formData.append("file", imageBlob, "greenbin-camera-frame.jpg");
+
+    const response = await fetch(`${AI_API_BASE_URL}/predict`, {
+      method: "POST",
+      body: formData,
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.detail || "The AI service could not analyze this image.");
+    }
+
+    const supportedNames = {
+      "cell phone": "Smartphone",
+      "mobile phone": "Smartphone",
+      "smart phone": "Smartphone",
+      cellphone: "Smartphone",
+      mobile: "Smartphone",
+      smartphone: "Smartphone",
+      phone: "Smartphone",
+      laptop: "Laptop",
+      tv: "CRT Monitor",
+      television: "CRT Monitor",
+      monitor: "CRT Monitor",
+      battery: "AA Battery",
+      "circuit board": "Circuit Board",
+      pcb: "Circuit Board",
+      "usb cable": "USB Cable",
+      cable: "USB Cable",
+    };
+    const matches = (data.detections || [])
+      .map((detection) => ({
+        ...detection,
+        item: supportedNames[String(detection.class_name || "").toLowerCase().trim().replaceAll("_", " ")],
+      }))
+      .filter((detection) => detection.item)
+      .sort((a, b) => b.confidence - a.confidence);
+
+    if (matches.length === 0) {
+      const anyDetection = data.detections?.[0]?.class_name;
+      setCamLabel("NO E-WASTE ITEM DETECTED");
+      setScanError(anyDetection
+        ? `The model saw “${anyDetection}”, which is not a supported e-waste item. Try a clear view of a phone, laptop, TV/monitor, or your trained dataset item.`
+        : "No item was detected. Move the device into good light and try again.");
+      return;
+    }
+
+    const bestMatch = matches[0];
+    const item = ITEMS.find((candidate) => candidate.name === bestMatch.item);
+    const confidence = Math.round(Number(bestMatch.confidence || 0) * 100);
+    const bbox = Array.isArray(bestMatch.bbox) ? bestMatch.bbox : null;
     const result = {
-      name: selectedItem.name,
-      icon: selectedItem.icon,
-      confidence: selectedItem.confidence,
-      hazards: selectedItem.hazards,
-      tags: selectedItem.tags,
+      name: item.name,
+      icon: item.icon,
+      confidence,
+      hazards: data.material_info?.potential_risks || item.hazards,
+      tags: data.material_info?.potential_materials || item.tags,
+      preview: canvas.toDataURL("image/jpeg", 0.82),
+      detection: bbox && {
+        left: (bbox[0] / canvas.width) * 100,
+        top: (bbox[1] / canvas.height) * 100,
+        width: ((bbox[2] - bbox[0]) / canvas.width) * 100,
+        height: ((bbox[3] - bbox[1]) / canvas.height) * 100,
+      },
     };
 
-    setScanning(false);
-    setCamLabel(selectedItem.name.toUpperCase() + " DETECTED");
-
-    // Show result immediately in the frontend
     setScanResult(result);
+    setSelectedItem(item);
+    setCamLabel(`${item.name.toUpperCase()} DETECTED`);
 
-    // Save to the API when configured; otherwise keep the demo usable locally.
     try {
-      const response = await fetch(`${API_BASE_URL}/api/scans`, {
+      const saveResponse = await fetch(`${API_BASE_URL}/api/scans`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           userId: user?.id || null,
           itemName: result.name,
@@ -402,32 +484,26 @@ const runScan = () => {
           tags: result.tags,
         }),
       });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        // Update points shown in navbar/profile
-        if (user && data.totalPoints !== null) {
-          setUser((currentUser) => ({
-            ...currentUser,
-            points: data.totalPoints,
-          }));
+      const saved = await saveResponse.json();
+      if (saveResponse.ok) {
+        if (user && saved.totalPoints !== null) {
+          setUser((currentUser) => ({ ...currentUser, points: saved.totalPoints }));
         }
-
-        showToast(
-          `AI scan completed! +${data.pointsEarned} points ⚡`
-        );
-
-        console.log("Scan saved to backend:", data);
+        showToast(`AI scan completed! +${saved.pointsEarned} points ⚡`);
       } else {
-        showToast("Scan completed, but could not be saved.");
-        console.error("Backend error:", data);
+        showToast("Item detected. Scan could not be saved to your account.");
       }
     } catch (error) {
-      console.error("Backend connection error:", error);
-      showToast("Scan completed. Backend is unavailable.");
+      console.error("Scan save error:", error);
+      showToast("Item detected. Scan history service is unavailable.");
     }
-  }, 1500);
+  } catch (error) {
+    console.error("AI scan error:", error);
+    setCamLabel("AI SCAN FAILED");
+    setScanError(`${error.message} Check that the AI service is deployed and its URL is set in Vercel.`);
+  } finally {
+    setScanning(false);
+  }
 };
 
  const schedulePickup = async () => {
@@ -587,6 +663,7 @@ const runScan = () => {
           camLabel={camLabel}
           scanning={scanning}
           scanResult={scanResult}
+          scanError={scanError}
           runScan={runScan}
           schedulePickup={schedulePickup}
           dropAtBin={dropAtBin}
@@ -904,6 +981,7 @@ function ScannerPage({
   camLabel,
   scanning,
   scanResult,
+  scanError,
   runScan,
   schedulePickup,
   dropAtBin,
@@ -921,7 +999,7 @@ function ScannerPage({
           <h1>GreenBin Scanner</h1>
 
           <p>
-            Select an item to view its sample material and disposal guidance. Camera preview is available, but does not identify objects.
+            Point the camera at an e-waste item. GreenBin sends a camera frame to its YOLO model and shows the detected item and region.
           </p>
         </div>
 
@@ -984,7 +1062,7 @@ function ScannerPage({
     <strong>Scanner ready</strong>
 
     <span>
-      Select an item, then choose Check Item to view its sample guidance.
+                    Start the camera, point it at one item, then choose Check Item.
     </span>
 
     <button
@@ -1018,15 +1096,9 @@ function ScannerPage({
     {camLabel}
   </div>
 
-  {cameraActive && (
-    <div className="camera-object">
-      <span>{selectedItem.icon}</span>
-    </div>
-  )}
-
   <div className="camera-data">
-    <span>REFERENCE DATA</span>
-    <span>CAMERA PREVIEW</span>
+    <span>LIVE CAMERA FRAME</span>
+    <span>YOLO DETECTION</span>
   </div>
 </div>
 
@@ -1041,9 +1113,9 @@ function ScannerPage({
                 <button
                   className="btn btn-primary scan-button"
                   onClick={runScan}
-                  disabled={scanning}
+                  disabled={scanning || !cameraActive}
                 >
-                  {scanning ? "⟳ Checking..." : "◉ Check Item"}
+                  {scanning ? "⟳ Analyzing..." : "◉ Scan Camera Frame"}
                 </button>
 
                 <button
@@ -1060,48 +1132,39 @@ function ScannerPage({
                   📍 Drop at Bin
                 </button>
               </div>
+              {scanError && <p className="camera-error scan-error" role="alert">{scanError}</p>}
           </div>
         </div>
 
         <div className="scanner-right">
-          {scanResult ? (
-            <ScanResult result={scanResult} />
-          ) : (
-            <EmptyScanResult />
-          )}
-
           <div className="card xai-card">
-          <div className="section-kicker">SAMPLE EXPLANATION</div>
-            <h2>Classification preview</h2>
+            <div className="section-kicker">YOLO DETECTION REGION</div>
+            <h2>Scanned frame</h2>
 
             <div className="heatmap">
-                <div className="heatmap-grid">
-                  {[
-                    0, 1, 2, 3, 4, 2,
-                    1, 3, 4, 4, 2, 1,
-                    2, 4, 4, 4, 3, 1,
-                    1, 3, 4, 4, 2, 0,
-                    0, 1, 2, 3, 1, 0,
-                  ].map((heat, index) => (
-                    <div
-                      key={index}
-                      className={`heat-cell heat-${heat}`}
-                    />
-                  ))}
-                </div>
-
-                <div className="heatmap-object">
-                  {selectedItem.icon}
-                </div>
-
-                <div className="heatmap-label">
-                  MODEL ATTENTION
-                </div>
+              {scanResult?.preview ? (
+                <img className="heatmap-preview" src={scanResult.preview} alt="Camera frame analyzed by YOLO" />
+              ) : (
+                <div className="heatmap-empty">The actual scanned camera frame will appear here.</div>
+              )}
+              {scanResult?.detection && (
+                <div className="detection-box" style={{
+                  left: `${scanResult.detection.left}%`,
+                  top: `${scanResult.detection.top}%`,
+                  width: `${scanResult.detection.width}%`,
+                  height: `${scanResult.detection.height}%`,
+                }} />
+              )}
+              <div className="heatmap-label">
+                {scanResult ? `${scanResult.name.toUpperCase()} · DETECTED REGION` : "AWAITING REAL SCAN"}
+              </div>
               </div>
             <p className="muted-text">
-              This illustrative preview is part of the demo. A trained vision model is not connected yet.
+              The green box marks the object region returned by YOLO. It is a detection box, not a model attention or explainability heatmap.
             </p>
           </div>
+
+          {scanResult ? <ScanResult result={scanResult} /> : <EmptyScanResult />}
 
           <Lifecycle />
         </div>
@@ -1117,7 +1180,7 @@ function EmptyScanResult() {
       <div className="section-kicker">CLASSIFICATION RESULT</div>
       <h2>Waiting for scan</h2>
       <p>
-        Select an e-waste item and run the AI scanner to classify the object.
+        Start the camera and scan a real item. GreenBin will show a result only when the model detects a supported e-waste class.
       </p>
     </div>
   );
@@ -1141,7 +1204,7 @@ function ScanResult({ result }) {
       </div>
 
       <div className="confidence-label">
-        <span>SAMPLE MATCH</span>
+        <span>YOLO MODEL CONFIDENCE</span>
         <strong>{result.confidence}%</strong>
       </div>
 
